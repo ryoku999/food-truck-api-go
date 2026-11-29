@@ -75,8 +75,16 @@ func lockCashRegisterDetails(ctx context.Context, q postgres.Querier, register s
 }
 
 func insertCashSession(ctx context.Context, q postgres.Querier, registerID string, amount string, actorID string, notes any, sessionID *string) error {
-	return q.QueryRow(ctx, `INSERT INTO cash_register_sessions ("cashRegisterId","openingAmount","openedById",notes)
-   VALUES ($1,$2::text::numeric,$3,$4) RETURNING id::text`, registerID, amount, actorID, notes).Scan(sessionID)
+	var sessionNotes pgtype.Text
+	if err := sessionNotes.Scan(notes); err != nil {
+		return err
+	}
+	id, err := db.New(q).InsertCashSession(ctx, db.InsertCashSessionParams{RegisterID: registerID, Amount: amount, ActorID: actorID, SessionNotes: sessionNotes})
+	if err != nil {
+		return err
+	}
+	*sessionID = id
+	return nil
 }
 
 func insertOpeningMovement(ctx context.Context, q postgres.Querier, session string, amount string, actor string) (pgconn.CommandTag, error) {
@@ -107,8 +115,11 @@ func readCashClosingBalance(ctx context.Context, q postgres.Querier, id string, 
 }
 
 func markCashSessionClosed(ctx context.Context, q postgres.Querier, id string, expected string, actual string, diff string, actor string, notes any) (pgconn.CommandTag, error) {
-	return q.Exec(ctx, `UPDATE cash_register_sessions SET status='CLOSED',"expectedAmount"=$2::text::numeric,"actualAmount"=$3::text::numeric,difference=$4::text::numeric,
-   "closedById"=$5,"closedAt"=CURRENT_TIMESTAMP,"updatedAt"=CURRENT_TIMESTAMP,notes=coalesce($6,notes) WHERE id=$1`, id, expected, actual, diff, actor, notes)
+	var sessionNotes pgtype.Text
+	if err := sessionNotes.Scan(notes); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return db.New(q).MarkCashSessionClosed(ctx, db.MarkCashSessionClosedParams{SessionID: id, Expected: expected, Actual: actual, Diff: diff, ActorID: actor, SessionNotes: sessionNotes})
 }
 
 const registerView = `to_jsonb(r)||jsonb_build_object('sessionCount',(SELECT count(*) FROM cash_register_sessions WHERE "cashRegisterId"=r.id),

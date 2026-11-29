@@ -49,6 +49,21 @@ func (q *Queries) DeleteModifierAssignments(ctx context.Context, argID string) (
 	return q.db.Exec(ctx, deleteModifierAssignments, argID)
 }
 
+const ensureBusinessProfile = `-- name: EnsureBusinessProfile :execresult
+INSERT INTO businesses (id,name,"currencyCode")
+VALUES ($1::text::uuid,$2,$3) ON CONFLICT (id) DO NOTHING
+`
+
+type EnsureBusinessProfileParams struct {
+	BusinessID   string
+	BusinessName string
+	CurrencyCode string
+}
+
+func (q *Queries) EnsureBusinessProfile(ctx context.Context, arg EnsureBusinessProfileParams) (pgconn.CommandTag, error) {
+	return q.db.Exec(ctx, ensureBusinessProfile, arg.BusinessID, arg.BusinessName, arg.CurrencyCode)
+}
+
 const hasActiveDiningTables = `-- name: HasActiveDiningTables :one
 SELECT EXISTS(SELECT 1 FROM "tables" WHERE "diningAreaId"=$1::text::uuid AND active)
 `
@@ -69,6 +84,21 @@ func (q *Queries) HasOpenOrderAtTable(ctx context.Context, argID string) (bool, 
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const insertModifierAssignment = `-- name: InsertModifierAssignment :execresult
+INSERT INTO product_modifier_groups ("productId","modifierGroupId","sortOrder")
+VALUES ($1::text::uuid,$2::text::uuid,$3)
+`
+
+type InsertModifierAssignmentParams struct {
+	ProductID string
+	GroupID   string
+	SortOrder int32
+}
+
+func (q *Queries) InsertModifierAssignment(ctx context.Context, arg InsertModifierAssignmentParams) (pgconn.CommandTag, error) {
+	return q.db.Exec(ctx, insertModifierAssignment, arg.ProductID, arg.GroupID, arg.SortOrder)
 }
 
 const isFirstProductImage = `-- name: IsFirstProductImage :one

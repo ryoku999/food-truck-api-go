@@ -69,8 +69,8 @@ func deleteModifierAssignments(ctx context.Context, q postgres.Querier, id strin
 	return db.New(q).DeleteModifierAssignments(ctx, id)
 }
 
-func insertModifierAssignment(ctx context.Context, q postgres.Querier, productID string, groupID any, sortOrder any) (pgconn.CommandTag, error) {
-	return q.Exec(ctx, `INSERT INTO product_modifier_groups ("productId","modifierGroupId","sortOrder") VALUES ($1,$2,$3)`, productID, groupID, sortOrder)
+func insertModifierAssignment(ctx context.Context, q postgres.Querier, productID, groupID string, sortOrder int32) (pgconn.CommandTag, error) {
+	return db.New(q).InsertModifierAssignment(ctx, db.InsertModifierAssignmentParams{ProductID: productID, GroupID: groupID, SortOrder: sortOrder})
 }
 
 func lockComboBounds(ctx context.Context, q postgres.Querier, id string, min *int, max *int) error {

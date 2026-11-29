@@ -135,8 +135,8 @@ func readBusinessProfile(ctx context.Context, q postgres.Querier, businessID str
 	return postgres.JSONResult(db.New(q).ReadBusinessProfile(ctx, businessID))
 }
 
-func ensureBusinessProfile(ctx context.Context, q postgres.Querier, businessID string, name any, currencyCode any) (pgconn.CommandTag, error) {
-	return q.Exec(ctx, `INSERT INTO businesses (id,name,"currencyCode") VALUES ($1,$2,$3) ON CONFLICT (id) DO NOTHING`, businessID, name, currencyCode)
+func ensureBusinessProfile(ctx context.Context, q postgres.Querier, businessID, name, currencyCode string) (pgconn.CommandTag, error) {
+	return db.New(q).EnsureBusinessProfile(ctx, db.EnsureBusinessProfileParams{BusinessID: businessID, BusinessName: name, CurrencyCode: currencyCode})
 }
 
 func writeBusinessProfile(ctx context.Context, q postgres.Querier, businessID string, body shared.Object) (string, error) {

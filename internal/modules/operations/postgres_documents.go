@@ -2,6 +2,7 @@ package operations
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"food-truck-api-go/internal/postgres"
@@ -18,23 +19,28 @@ type documentPayment struct {
 }
 
 func documentPayments(ctx context.Context, q postgres.Querier, order, part string) ([]documentPayment, error) {
-	rows, err := q.Query(ctx, `SELECT p.id::text,m.name,p.amount::text,coalesce(nullif(concat_ws(' ',u."firstName",u."lastName"),''),u.username,''),
- p."receivedAmount"::text,p."changeAmount"::text,p.reference,b.name,p."paidAt"
- FROM payments p JOIN payment_methods m ON m.id=p."paymentMethodId" LEFT JOIN users u ON u.id=p."userId" LEFT JOIN bill_parts b ON b.id=p."billPartId"
- WHERE p."orderId"=$1 AND p.status='COMPLETED' AND ($2='' OR p."billPartId"=NULLIF($2,'')::uuid) ORDER BY p."paidAt",p.id`, order, part)
+	rows, err := db.New(q).ListDocumentPayments(ctx, db.ListDocumentPaymentsParams{OrderID: order, PartID: part})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var result []documentPayment
-	for rows.Next() {
-		var p documentPayment
-		if err := rows.Scan(&p.id, &p.method, &p.amount, &p.person, &p.received, &p.change, &p.reference, &p.partName, &p.paidAt); err != nil {
-			return nil, err
+	for _, row := range rows {
+		p := documentPayment{id: row.ID, method: row.Method, amount: row.Amount, person: row.Person, paidAt: row.PaidAt.Time}
+		if row.Received != "" {
+			p.received = &row.Received
+		}
+		if row.ChangeAmount != "" {
+			p.change = &row.ChangeAmount
+		}
+		if row.Reference.Valid {
+			p.reference = &row.Reference.String
+		}
+		if row.PartName.Valid {
+			p.partName = &row.PartName.String
 		}
 		result = append(result, p)
 	}
-	return result, rows.Err()
+	return result, nil
 }
 
 func readBusinessLogoLocation(ctx context.Context, q postgres.Querier, businessID string, bucket *string, key *string, size **int) error {
@@ -97,7 +103,15 @@ func listBillPartLines(ctx context.Context, q postgres.Querier, partID string) (
 }
 
 func readPaymentRemainder(ctx context.Context, q postgres.Querier, id string, pending **string) error {
-	return q.QueryRow(ctx, `SELECT "pendingAfter"::text FROM payments WHERE id=$1`, id).Scan(pending)
+	value, err := db.New(q).ReadPaymentRemainder(ctx, id)
+	if err != nil {
+		return err
+	}
+	*pending = nil
+	if value != "" {
+		*pending = &value
+	}
+	return nil
 }
 
 func findMatchingPrintJob(ctx context.Context, q postgres.Querier, key string, keyPrefix string, includeTracked bool) (any, error) {
@@ -131,6 +145,13 @@ func readPrintedReceipt(ctx context.Context, q postgres.Querier, jobID string, o
 	Header      int      "json:\"headerLines\""
 	Fingerprint string   "json:\"paymentFingerprint\""
 }) error {
-	return q.QueryRow(ctx, `SELECT o.id::text,j.type,coalesce(j."documentKey",''),o.status,j.payload FROM print_jobs j JOIN orders o ON o.id=j."orderId"
- WHERE j.id=$1 AND j.status='PRINTED' AND j.type IN ('CUSTOMER_TICKET','PART_TICKET')`, jobID).Scan(orderID, kind, key, status, data)
+	row, err := db.New(q).ReadPrintedReceipt(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(row.Payload, data); err != nil {
+		return err
+	}
+	*orderID, *kind, *key, *status = row.OrderID, string(row.Type), row.DocumentKey, string(row.Status)
+	return nil
 }

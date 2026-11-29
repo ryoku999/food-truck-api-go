@@ -187,7 +187,7 @@ func (a *Service) saveBusiness(ctx context.Context, body shared.Object, actorID 
 		body["currencyCode"] = "PEN"
 	}
 	return postgres.InTx(ctx, a.pool, func(tx pgx.Tx) (any, error) {
-		_, err := ensureBusinessProfile(ctx, tx, BusinessID, body["name"], body["currencyCode"])
+		_, err := ensureBusinessProfile(ctx, tx, BusinessID, shared.String(body["name"]), shared.String(body["currencyCode"]))
 		if err != nil {
 			return nil, err
 		}

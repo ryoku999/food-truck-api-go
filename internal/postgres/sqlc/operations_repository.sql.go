@@ -23,6 +23,22 @@ func (q *Queries) BillPartHasPayments(ctx context.Context, argPart string) (bool
 	return exists, err
 }
 
+const cancelAllOrderItems = `-- name: CancelAllOrderItems :execresult
+UPDATE order_items SET status='CANCELLED',"cancelledAt"=CURRENT_TIMESTAMP,
+ "cancelledById"=$1::text::uuid,"cancellationReason"=$2::text,"updatedAt"=CURRENT_TIMESTAMP
+WHERE "orderId"=$3::text::uuid AND status<>'CANCELLED'
+`
+
+type CancelAllOrderItemsParams struct {
+	ActorID string
+	Reason  pgtype.Text
+	OrderID string
+}
+
+func (q *Queries) CancelAllOrderItems(ctx context.Context, arg CancelAllOrderItemsParams) (pgconn.CommandTag, error) {
+	return q.db.Exec(ctx, cancelAllOrderItems, arg.ActorID, arg.Reason, arg.OrderID)
+}
+
 const cancelOrderCommandJobs = `-- name: CancelOrderCommandJobs :many
 UPDATE print_jobs SET status='CANCELLED' WHERE "orderId"=$1::text::uuid AND type IN ('KITCHEN_COMMAND','BAR_COMMAND') AND (status='PENDING' OR status='FAILED' AND error LIKE 'RETRYABLE: %') RETURNING id::text AS id,"printerId"::text AS printer_id,type,status
 `
@@ -430,6 +446,33 @@ func (q *Queries) InsertBillPartItem(ctx context.Context, arg InsertBillPartItem
 	)
 }
 
+const insertCommandJob = `-- name: InsertCommandJob :one
+INSERT INTO print_jobs ("documentKey","printerId","orderId",type,payload)
+VALUES ($1,$2::text::uuid,$3::text::uuid,$4,$5::jsonb)
+RETURNING id::text
+`
+
+type InsertCommandJobParams struct {
+	DocumentKey pgtype.Text
+	PrinterID   string
+	OrderID     string
+	Kind        PrintJobType
+	JobPayload  []byte
+}
+
+func (q *Queries) InsertCommandJob(ctx context.Context, arg InsertCommandJobParams) (string, error) {
+	row := q.db.QueryRow(ctx, insertCommandJob,
+		arg.DocumentKey,
+		arg.PrinterID,
+		arg.OrderID,
+		arg.Kind,
+		arg.JobPayload,
+	)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const insertItemComboSelection = `-- name: InsertItemComboSelection :execresult
 INSERT INTO order_item_combo_selections ("orderItemId","comboGroupItemId","groupNameSnapshot","productNameSnapshot","additionalPrice") VALUES ($1::text::uuid,$2::text::uuid,$3,$4,$5::text::numeric)
 `
@@ -474,6 +517,33 @@ func (q *Queries) InsertItemModifier(ctx context.Context, arg InsertItemModifier
 	)
 }
 
+const insertOrder = `-- name: InsertOrder :one
+INSERT INTO orders (number,type,"customerName","customerPhone",notes,"createdById")
+SELECT coalesce(max(number),0)+1,$1::"OrderType",$2::text,
+ $3::text,$4::text,$5::text::uuid FROM orders RETURNING id::text
+`
+
+type InsertOrderParams struct {
+	Kind          OrderType
+	CustomerName  pgtype.Text
+	CustomerPhone pgtype.Text
+	OrderNotes    pgtype.Text
+	ActorID       string
+}
+
+func (q *Queries) InsertOrder(ctx context.Context, arg InsertOrderParams) (string, error) {
+	row := q.db.QueryRow(ctx, insertOrder,
+		arg.Kind,
+		arg.CustomerName,
+		arg.CustomerPhone,
+		arg.OrderNotes,
+		arg.ActorID,
+	)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const insertOrderTables = `-- name: InsertOrderTables :execresult
 INSERT INTO order_tables ("orderId","tableId") SELECT $1::text::uuid,x FROM unnest($2::text[]::uuid[]) AS x
 `
@@ -485,6 +555,77 @@ type InsertOrderTablesParams struct {
 
 func (q *Queries) InsertOrderTables(ctx context.Context, arg InsertOrderTablesParams) (pgconn.CommandTag, error) {
 	return q.db.Exec(ctx, insertOrderTables, arg.ArgOrderID, arg.ArgIds)
+}
+
+const insertPayment = `-- name: InsertPayment :one
+INSERT INTO payments ("orderId","paymentMethodId",amount,"receivedAmount","changeAmount",reference,notes,"userId","billPartId","pendingAfter","cashSessionId")
+VALUES ($1::text::uuid,$2::text::uuid,$3::text::numeric,
+ $4::text::numeric,$5::text::numeric,$6::text,$7::text,
+ $8::text::uuid,NULLIF($9::text,'')::uuid,$10::text::numeric,$11::text::uuid)
+RETURNING id::text
+`
+
+type InsertPaymentParams struct {
+	OrderID      string
+	MethodID     string
+	Amount       string
+	Received     pgtype.Text
+	ChangeAmount pgtype.Text
+	Reference    pgtype.Text
+	PaymentNotes pgtype.Text
+	ActorID      string
+	PartID       string
+	Pending      string
+	SessionID    string
+}
+
+func (q *Queries) InsertPayment(ctx context.Context, arg InsertPaymentParams) (string, error) {
+	row := q.db.QueryRow(ctx, insertPayment,
+		arg.OrderID,
+		arg.MethodID,
+		arg.Amount,
+		arg.Received,
+		arg.ChangeAmount,
+		arg.Reference,
+		arg.PaymentNotes,
+		arg.ActorID,
+		arg.PartID,
+		arg.Pending,
+		arg.SessionID,
+	)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertPrintJob = `-- name: InsertPrintJob :one
+INSERT INTO print_jobs AS j (id,"documentKey","printerId","orderId",type,payload)
+VALUES ($1::text::uuid,NULLIF($2::text,''),$3::text::uuid,
+ NULLIF($4::text,'')::uuid,$5,$6::jsonb)
+RETURNING to_jsonb(j)::jsonb AS payload
+`
+
+type InsertPrintJobParams struct {
+	JobID       string
+	DocumentKey string
+	PrinterID   string
+	OrderID     string
+	Kind        PrintJobType
+	JobPayload  []byte
+}
+
+func (q *Queries) InsertPrintJob(ctx context.Context, arg InsertPrintJobParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, insertPrintJob,
+		arg.JobID,
+		arg.DocumentKey,
+		arg.PrinterID,
+		arg.OrderID,
+		arg.Kind,
+		arg.JobPayload,
+	)
+	var payload []byte
+	err := row.Scan(&payload)
+	return payload, err
 }
 
 const insertSaleMovement = `-- name: InsertSaleMovement :execresult
@@ -606,6 +747,65 @@ func (q *Queries) ListCommandPrinters(ctx context.Context) ([]string, error) {
 	var column_1 []string
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const listDocumentPayments = `-- name: ListDocumentPayments :many
+SELECT p.id::text AS id,m.name AS method,p.amount::text AS amount,
+ coalesce(nullif(concat_ws(' ',u."firstName",u."lastName"),''),u.username,'')::text AS person,
+ coalesce(p."receivedAmount"::text,'')::text AS received,coalesce(p."changeAmount"::text,'')::text AS change_amount,
+ p.reference,b.name AS part_name,p."paidAt"
+FROM payments p JOIN payment_methods m ON m.id=p."paymentMethodId"
+ LEFT JOIN users u ON u.id=p."userId" LEFT JOIN bill_parts b ON b.id=p."billPartId"
+WHERE p."orderId"=$1::text::uuid AND p.status='COMPLETED'
+ AND ($2::text='' OR p."billPartId"=NULLIF($2::text,'')::uuid)
+ORDER BY p."paidAt",p.id
+`
+
+type ListDocumentPaymentsParams struct {
+	OrderID string
+	PartID  string
+}
+
+type ListDocumentPaymentsRow struct {
+	ID           string
+	Method       string
+	Amount       string
+	Person       string
+	Received     string
+	ChangeAmount string
+	Reference    pgtype.Text
+	PartName     pgtype.Text
+	PaidAt       pgtype.Timestamp
+}
+
+func (q *Queries) ListDocumentPayments(ctx context.Context, arg ListDocumentPaymentsParams) ([]ListDocumentPaymentsRow, error) {
+	rows, err := q.db.Query(ctx, listDocumentPayments, arg.OrderID, arg.PartID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDocumentPaymentsRow
+	for rows.Next() {
+		var i ListDocumentPaymentsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Method,
+			&i.Amount,
+			&i.Person,
+			&i.Received,
+			&i.ChangeAmount,
+			&i.Reference,
+			&i.PartName,
+			&i.PaidAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listEligibleRetryPrinters = `-- name: ListEligibleRetryPrinters :one
@@ -1031,6 +1231,22 @@ func (q *Queries) MarkOrderPaid(ctx context.Context, arg MarkOrderPaidParams) (p
 	return q.db.Exec(ctx, markOrderPaid, arg.ArgActor, arg.ArgOrder)
 }
 
+const markOrderSent = `-- name: MarkOrderSent :execresult
+UPDATE orders SET status='SENT',"sentAt"=coalesce("sentAt",$1::timestamp),
+ notes=coalesce($2::text,notes),"updatedAt"=CURRENT_TIMESTAMP
+WHERE id=$3::text::uuid
+`
+
+type MarkOrderSentParams struct {
+	SentAt     pgtype.Timestamp
+	OrderNotes pgtype.Text
+	OrderID    string
+}
+
+func (q *Queries) MarkOrderSent(ctx context.Context, arg MarkOrderSentParams) (pgconn.CommandTag, error) {
+	return q.db.Exec(ctx, markOrderSent, arg.SentAt, arg.OrderNotes, arg.OrderID)
+}
+
 const nextOrderRound = `-- name: NextOrderRound :one
 SELECT greatest(date_trunc('milliseconds',clock_timestamp() AT TIME ZONE 'UTC'),max("sentAt")+interval '1 millisecond')::timestamp,
   (count(DISTINCT "sentAt")+1)::bigint FROM order_items WHERE "orderId"=$1::text::uuid
@@ -1155,6 +1371,17 @@ func (q *Queries) ReadCommandItemQuantity(ctx context.Context, argItemID string)
 	var i ReadCommandItemQuantityRow
 	err := row.Scan(&i.Quantity, &i.Column2)
 	return i, err
+}
+
+const readCommandPayload = `-- name: ReadCommandPayload :one
+SELECT payload FROM print_jobs WHERE id=$1::text::uuid
+`
+
+func (q *Queries) ReadCommandPayload(ctx context.Context, jobID string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, readCommandPayload, jobID)
+	var payload []byte
+	err := row.Scan(&payload)
+	return payload, err
 }
 
 const readItemComboSelections = `-- name: ReadItemComboSelections :one
@@ -1356,6 +1583,22 @@ func (q *Queries) ReadPaymentLinks(ctx context.Context, argPaymentID string) (Re
 	return i, err
 }
 
+const readPaymentMethod = `-- name: ReadPaymentMethod :one
+SELECT code,active FROM payment_methods WHERE id=$1::text::uuid
+`
+
+type ReadPaymentMethodRow struct {
+	Code   PaymentMethodCode
+	Active bool
+}
+
+func (q *Queries) ReadPaymentMethod(ctx context.Context, methodID string) (ReadPaymentMethodRow, error) {
+	row := q.db.QueryRow(ctx, readPaymentMethod, methodID)
+	var i ReadPaymentMethodRow
+	err := row.Scan(&i.Code, &i.Active)
+	return i, err
+}
+
 const readPaymentOrder = `-- name: ReadPaymentOrder :one
 SELECT "orderId"::text FROM payments WHERE id=$1::text::uuid
 `
@@ -1365,6 +1608,17 @@ func (q *Queries) ReadPaymentOrder(ctx context.Context, argID string) (string, e
 	var orderId string
 	err := row.Scan(&orderId)
 	return orderId, err
+}
+
+const readPaymentRemainder = `-- name: ReadPaymentRemainder :one
+SELECT coalesce("pendingAfter"::text,'')::text FROM payments WHERE id=$1::text::uuid
+`
+
+func (q *Queries) ReadPaymentRemainder(ctx context.Context, paymentID string) (string, error) {
+	row := q.db.QueryRow(ctx, readPaymentRemainder, paymentID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const readPrintJob = `-- name: ReadPrintJob :one
@@ -1414,6 +1668,33 @@ func (q *Queries) ReadPrintJobPage(ctx context.Context, arg ReadPrintJobPagePara
 	var payload []byte
 	err := row.Scan(&payload)
 	return payload, err
+}
+
+const readPrintedReceipt = `-- name: ReadPrintedReceipt :one
+SELECT o.id::text AS order_id,j.type,coalesce(j."documentKey",'')::text AS document_key,o.status,j.payload
+FROM print_jobs j JOIN orders o ON o.id=j."orderId"
+WHERE j.id=$1::text::uuid AND j.status='PRINTED' AND j.type IN ('CUSTOMER_TICKET','PART_TICKET')
+`
+
+type ReadPrintedReceiptRow struct {
+	OrderID     string
+	Type        PrintJobType
+	DocumentKey string
+	Status      OrderStatus
+	Payload     []byte
+}
+
+func (q *Queries) ReadPrintedReceipt(ctx context.Context, jobID string) (ReadPrintedReceiptRow, error) {
+	row := q.db.QueryRow(ctx, readPrintedReceipt, jobID)
+	var i ReadPrintedReceiptRow
+	err := row.Scan(
+		&i.OrderID,
+		&i.Type,
+		&i.DocumentKey,
+		&i.Status,
+		&i.Payload,
+	)
+	return i, err
 }
 
 const readPrinter = `-- name: ReadPrinter :one
@@ -1630,6 +1911,69 @@ func (q *Queries) SplitCancelledItem(ctx context.Context, arg SplitCancelledItem
 	return id, err
 }
 
+const updateItemQuantity = `-- name: UpdateItemQuantity :execresult
+UPDATE order_items SET quantity=$1::integer,notes=$2::text,
+ subtotal=("unitPrice"+"modifiersPrice")*$1::integer,"updatedAt"=CURRENT_TIMESTAMP
+WHERE id=$3::text::uuid
+`
+
+type UpdateItemQuantityParams struct {
+	ItemQuantity int32
+	ItemNotes    pgtype.Text
+	ItemID       string
+}
+
+func (q *Queries) UpdateItemQuantity(ctx context.Context, arg UpdateItemQuantityParams) (pgconn.CommandTag, error) {
+	return q.db.Exec(ctx, updateItemQuantity, arg.ItemQuantity, arg.ItemNotes, arg.ItemID)
+}
+
+const updatePrintJobResult = `-- name: UpdatePrintJobResult :one
+UPDATE print_jobs j SET status=$1::"PrintJobStatus",
+ "printedAt"=CASE WHEN $1::"PrintJobStatus"='PRINTED' THEN CURRENT_TIMESTAMP END,
+ "failedAt"=CASE WHEN $1::"PrintJobStatus"='FAILED' THEN CURRENT_TIMESTAMP END,error=$2::text
+FROM printers p WHERE j.id=$3::text::uuid AND j.attempts=$4::bigint::integer
+ AND p.id=j."printerId" AND p."printerAgentId"=$5::text::uuid AND j.status='PROCESSING'
+RETURNING j.id::text AS id,j."printerId"::text AS printer_id,j."orderId",j.type,j.status,
+ (SELECT o."createdById" FROM orders o WHERE o.id=j."orderId") AS owner_id
+`
+
+type UpdatePrintJobResultParams struct {
+	Result  PrintJobStatus
+	Failure pgtype.Text
+	JobID   string
+	Attempt int64
+	AgentID string
+}
+
+type UpdatePrintJobResultRow struct {
+	ID        string
+	PrinterID string
+	OrderId   pgtype.UUID
+	Type      PrintJobType
+	Status    PrintJobStatus
+	OwnerID   pgtype.UUID
+}
+
+func (q *Queries) UpdatePrintJobResult(ctx context.Context, arg UpdatePrintJobResultParams) (UpdatePrintJobResultRow, error) {
+	row := q.db.QueryRow(ctx, updatePrintJobResult,
+		arg.Result,
+		arg.Failure,
+		arg.JobID,
+		arg.Attempt,
+		arg.AgentID,
+	)
+	var i UpdatePrintJobResultRow
+	err := row.Scan(
+		&i.ID,
+		&i.PrinterID,
+		&i.OrderId,
+		&i.Type,
+		&i.Status,
+		&i.OwnerID,
+	)
+	return i, err
+}
+
 const validateModifierCounts = `-- name: ValidateModifierCounts :one
 SELECT NOT EXISTS(SELECT 1 FROM product_modifier_groups l JOIN modifier_groups g ON g.id=l."modifierGroupId"
  CROSS JOIN LATERAL(SELECT count(*) AS n FROM modifier_options mo WHERE mo."modifierGroupId"=g.id AND mo.id=ANY($1::text[]::uuid[])) sel
@@ -1646,4 +1990,17 @@ func (q *Queries) ValidateModifierCounts(ctx context.Context, arg ValidateModifi
 	var not_exists bool
 	err := row.Scan(&not_exists)
 	return not_exists, err
+}
+
+const writeCommandPayload = `-- name: WriteCommandPayload :execresult
+UPDATE print_jobs SET payload=$1::jsonb WHERE id=$2::text::uuid
+`
+
+type WriteCommandPayloadParams struct {
+	JobPayload []byte
+	JobID      string
+}
+
+func (q *Queries) WriteCommandPayload(ctx context.Context, arg WriteCommandPayloadParams) (pgconn.CommandTag, error) {
+	return q.db.Exec(ctx, writeCommandPayload, arg.JobPayload, arg.JobID)
 }
