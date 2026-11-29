@@ -1,0 +1,30 @@
+name: food-truck-api-go
+services:
+  api:
+    build: .
+    image: food-truck-api-go:local
+    env_file: .env
+    environment:
+      PORT: "8000"
+      DATABASE_URL: ${DOCKER_DATABASE_URL:?Define DOCKER_DATABASE_URL en .env}
+      RUSTFS_ENDPOINT: http://rustfs:9000
+    ports:
+      - "${PORT:-8000}:8000"
+    networks:
+      - postgres
+      - rustfs
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8000/${API_PREFIX:-api}/health | grep -Eq 'database.*true'"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  postgres:
+    external: true
+    name: ${POSTGRES_DOCKER_NETWORK:-food-truck-db_default}
+  rustfs:
+    external: true
+    name: ${RUSTFS_DOCKER_NETWORK:-food-truck-rustfs_default}
