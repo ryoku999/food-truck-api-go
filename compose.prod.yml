@@ -1,0 +1,19 @@
+services:
+  food-truck:
+    build:
+      context: .
+      target: production
+      dockerfile: ./Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    expose:
+      - "8000"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - dokploy-network
+
+networks:
+  dokploy-network:
+    external: true
