@@ -47,33 +47,19 @@ Usa `docker compose down` para retirar el contenedor de la API y su red local. P
 
 ### Migraciones y seed desde PowerShell
 
-Ejecuta los comandos desde `food-truck-api-go`, con el código de la versión que vas a desplegar. Usan Goose y las migraciones incluidas en el proyecto. La URL de esta sesión debe ser accesible desde tu PC. La URL de Dokploy puede usar el hostname interno de Docker.
+Usa [`migrate-prod.ps1`](migrate-prod.ps1) con el código de la versión que vas a desplegar. El script ejecuta Goose con las migraciones incluidas en el proyecto. La URL de esta sesión debe ser accesible desde tu PC. La URL de Dokploy puede usar el hostname interno de Docker.
 
 Si PostgreSQL solo es accesible desde el VPS, usa el acceso privado disponible. Por ejemplo, si está publicado en el loopback del VPS, abre un túnel en otra terminal con `ssh -N -L 15432:127.0.0.1:5432 usuario@tu-vps` y usa `127.0.0.1:15432` en la URL de tu PC. Usa un respaldo previo al migrar una base de producción con datos.
 
-En PowerShell 7, introduce una URL de la forma `postgresql://USUARIO:CONTRASEÑA@HOST:PUERTO/foodtruck?sslmode=require` si PostgreSQL ofrece TLS. Para un túnel SSH hacia un PostgreSQL sin TLS interno, usa `sslmode=disable` en la conexión local al túnel.
+En PowerShell 7.2 o posterior, ejecuta el script desde la carpeta de la API o invócalo por su ruta completa. Introduce una URL de la forma `postgresql://USUARIO:CONTRASEÑA@HOST:PUERTO/foodtruck?sslmode=require` si PostgreSQL ofrece TLS. Para un túnel SSH hacia un PostgreSQL sin TLS interno, usa `sslmode=disable` en la conexión local al túnel.
 
 ```powershell
-$previousDatabase = $env:DATABASE_URL
-$productionDatabase = Read-Host 'URL de PostgreSQL accesible desde tu PC' -MaskInput
-if ([string]::IsNullOrWhiteSpace($productionDatabase)) { throw 'Falta la URL de PostgreSQL' }
-try {
-    $env:DATABASE_URL = $productionDatabase
-    go run ./cmd/api migrate-status
-    if ($LASTEXITCODE -ne 0) { throw 'Falló la consulta del estado de migraciones' }
-
-    go run ./cmd/api migrate
-    if ($LASTEXITCODE -ne 0) { throw 'Falló la migración' }
-
-    go run ./cmd/api migrate-status
-    if ($LASTEXITCODE -ne 0) { throw 'Falló la verificación de migraciones' }
-} finally {
-    $env:DATABASE_URL = $previousDatabase
-    Remove-Variable productionDatabase
-}
+./migrate-prod.ps1
 ```
 
-Si necesitas cargar un seed preparado para esa base, ejecuta `psql --dbname $env:DATABASE_URL --set ON_ERROR_STOP=1 --file 'C:\ruta\seed-produccion.sql'` dentro del mismo bloque `try`, después de verificar las migraciones. `../seed-demo.sql` contiene datos de demostración. Para crear solo el primer administrador, usa `go run ./cmd/api bootstrap-admin` con `BOOTSTRAP_ADMIN_*` en esa sesión.
+El script pide la URL con entrada oculta, consulta el estado, aplica las migraciones y vuelve a consultar el estado. Al terminar, retira la URL ingresada y recupera el valor anterior de `DATABASE_URL` si ya tenías uno. La terminal conserva su directorio de trabajo.
+
+Si necesitas cargar un seed preparado para esa base, abre el archivo en DBeaver, selecciona la conexión de producción y ejecuta el script completo después de verificar las migraciones. `../seed-demo.sql` contiene datos de demostración. Para crear solo el primer administrador, usa `go run ./cmd/api bootstrap-admin` en una sesión configurada con `DATABASE_URL` y `BOOTSTRAP_ADMIN_*`.
 
 ### Generar secretos en PowerShell
 
