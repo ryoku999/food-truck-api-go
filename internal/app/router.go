@@ -22,7 +22,13 @@ import (
 func register(r fiber.Router, pool *pgxpool.Pool, sessions *auth.Service, storage *objectstore.Storage, events realtime.Publisher) {
 	httpapi.Route(r, "GET", "/", 200, func(fiber.Ctx) (any, error) { return shared.Object{"messsage": "FoodTruck API"}, nil })
 	httpapi.Route(r, "GET", "/health", 200, func(c fiber.Ctx) (any, error) {
-		return shared.Object{"timestamp": shared.Timestamp(), "services": shared.Object{"database": postgres.Healthy(c.Context(), pool)}}, nil
+		return shared.Object{
+			"timestamp": shared.Timestamp(),
+			"services": shared.Object{
+				"database": postgres.Healthy(c.Context(), pool),
+				"storage":  storage.Healthy(c.Context()),
+			},
+		}, nil
 	})
 	sessions.Register(r)
 	catalog.New(pool, sessions, storage, events).Register(r)

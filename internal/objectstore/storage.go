@@ -69,12 +69,27 @@ func Open(ctx context.Context) (*Storage, error) {
 		products: config.Get("RUSTFS_PRODUCTS_BUCKET", "products"),
 		expiry:   time.Duration(expiry) * time.Second, maxSize: maxSize,
 	}
-	for _, bucket := range []string{storage.business, storage.products} {
-		if _, err := client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)}); err != nil {
-			return nil, fmt.Errorf("no se pudo verificar el bucket RustFS %q: %w", bucket, err)
-		}
+	if err := storage.checkBuckets(ctx); err != nil {
+		return nil, err
 	}
 	return storage, nil
+}
+
+func (s *Storage) Healthy(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	return s.checkBuckets(ctx, func(opts *s3.Options) {
+		opts.Retryer = aws.NopRetryer{}
+	}) == nil
+}
+
+func (s *Storage) checkBuckets(ctx context.Context, opts ...func(*s3.Options)) error {
+	for _, bucket := range []string{s.business, s.products} {
+		if _, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)}, opts...); err != nil {
+			return fmt.Errorf("no se pudo verificar el bucket RustFS %q: %w", bucket, err)
+		}
+	}
+	return nil
 }
 
 func (s *Storage) MaxSize() int           { return s.maxSize }
