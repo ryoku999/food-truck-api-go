@@ -363,3 +363,78 @@ SELECT t.id::text AS id,(t.active AND t.status<>'DISABLED')::boolean AS availabl
 SELECT j.id::text AS id,j."printerId"::text AS printer_id,j.type,j.status
 		FROM print_jobs j JOIN print_job_items l ON l."printJobId"=j.id
 		WHERE j."orderId"=sqlc.arg(arg_order_id)::text::uuid AND l."orderItemId"=sqlc.arg(arg_item_id)::text::uuid AND j.type IN ('KITCHEN_COMMAND','BAR_COMMAND');
+
+-- name: ReadPaymentMethod :one
+SELECT code,active FROM payment_methods WHERE id=sqlc.arg(method_id)::text::uuid;
+
+-- name: InsertOrder :one
+INSERT INTO orders (number,type,"customerName","customerPhone",notes,"createdById")
+SELECT coalesce(max(number),0)+1,sqlc.arg(kind)::"OrderType",sqlc.narg(customer_name)::text,
+ sqlc.narg(customer_phone)::text,sqlc.narg(order_notes)::text,sqlc.arg(actor_id)::text::uuid FROM orders RETURNING id::text;
+
+-- name: CancelAllOrderItems :execresult
+UPDATE order_items SET status='CANCELLED',"cancelledAt"=CURRENT_TIMESTAMP,
+ "cancelledById"=sqlc.arg(actor_id)::text::uuid,"cancellationReason"=sqlc.narg(reason)::text,"updatedAt"=CURRENT_TIMESTAMP
+WHERE "orderId"=sqlc.arg(order_id)::text::uuid AND status<>'CANCELLED';
+
+-- name: UpdateItemQuantity :execresult
+UPDATE order_items SET quantity=sqlc.arg(item_quantity)::integer,notes=sqlc.narg(item_notes)::text,
+ subtotal=("unitPrice"+"modifiersPrice")*sqlc.arg(item_quantity)::integer,"updatedAt"=CURRENT_TIMESTAMP
+WHERE id=sqlc.arg(item_id)::text::uuid;
+
+-- name: MarkOrderSent :execresult
+UPDATE orders SET status='SENT',"sentAt"=coalesce("sentAt",sqlc.arg(sent_at)::timestamp),
+ notes=coalesce(sqlc.narg(order_notes)::text,notes),"updatedAt"=CURRENT_TIMESTAMP
+WHERE id=sqlc.arg(order_id)::text::uuid;
+
+-- name: InsertCommandJob :one
+INSERT INTO print_jobs ("documentKey","printerId","orderId",type,payload)
+VALUES (sqlc.arg(document_key),sqlc.arg(printer_id)::text::uuid,sqlc.arg(order_id)::text::uuid,sqlc.arg(kind),sqlc.arg(job_payload)::jsonb)
+RETURNING id::text;
+
+-- name: WriteCommandPayload :execresult
+UPDATE print_jobs SET payload=sqlc.arg(job_payload)::jsonb WHERE id=sqlc.arg(job_id)::text::uuid;
+
+-- name: ReadCommandPayload :one
+SELECT payload FROM print_jobs WHERE id=sqlc.arg(job_id)::text::uuid;
+
+-- name: InsertPrintJob :one
+INSERT INTO print_jobs AS j (id,"documentKey","printerId","orderId",type,payload)
+VALUES (sqlc.arg(job_id)::text::uuid,NULLIF(sqlc.arg(document_key)::text,''),sqlc.arg(printer_id)::text::uuid,
+ NULLIF(sqlc.arg(order_id)::text,'')::uuid,sqlc.arg(kind),sqlc.arg(job_payload)::jsonb)
+RETURNING to_jsonb(j)::jsonb AS payload;
+
+-- name: UpdatePrintJobResult :one
+UPDATE print_jobs j SET status=sqlc.arg(result)::"PrintJobStatus",
+ "printedAt"=CASE WHEN sqlc.arg(result)::"PrintJobStatus"='PRINTED' THEN CURRENT_TIMESTAMP END,
+ "failedAt"=CASE WHEN sqlc.arg(result)::"PrintJobStatus"='FAILED' THEN CURRENT_TIMESTAMP END,error=sqlc.narg(failure)::text
+FROM printers p WHERE j.id=sqlc.arg(job_id)::text::uuid AND j.attempts=sqlc.arg(attempt)::bigint::integer
+ AND p.id=j."printerId" AND p."printerAgentId"=sqlc.arg(agent_id)::text::uuid AND j.status='PROCESSING'
+RETURNING j.id::text AS id,j."printerId"::text AS printer_id,j."orderId",j.type,j.status,
+ (SELECT o."createdById" FROM orders o WHERE o.id=j."orderId") AS owner_id;
+
+-- name: ReadPrintedReceipt :one
+SELECT o.id::text AS order_id,j.type,coalesce(j."documentKey",'')::text AS document_key,o.status,j.payload
+FROM print_jobs j JOIN orders o ON o.id=j."orderId"
+WHERE j.id=sqlc.arg(job_id)::text::uuid AND j.status='PRINTED' AND j.type IN ('CUSTOMER_TICKET','PART_TICKET');
+
+-- name: InsertPayment :one
+INSERT INTO payments ("orderId","paymentMethodId",amount,"receivedAmount","changeAmount",reference,notes,"userId","billPartId","pendingAfter","cashSessionId")
+VALUES (sqlc.arg(order_id)::text::uuid,sqlc.arg(method_id)::text::uuid,sqlc.arg(amount)::text::numeric,
+ sqlc.narg(received)::text::numeric,sqlc.narg(change_amount)::text::numeric,sqlc.narg(reference)::text,sqlc.narg(payment_notes)::text,
+ sqlc.arg(actor_id)::text::uuid,NULLIF(sqlc.arg(part_id)::text,'')::uuid,sqlc.arg(pending)::text::numeric,sqlc.arg(session_id)::text::uuid)
+RETURNING id::text;
+
+-- name: ListDocumentPayments :many
+SELECT p.id::text AS id,m.name AS method,p.amount::text AS amount,
+ coalesce(nullif(concat_ws(' ',u."firstName",u."lastName"),''),u.username,'')::text AS person,
+ coalesce(p."receivedAmount"::text,'')::text AS received,coalesce(p."changeAmount"::text,'')::text AS change_amount,
+ p.reference,b.name AS part_name,p."paidAt"
+FROM payments p JOIN payment_methods m ON m.id=p."paymentMethodId"
+ LEFT JOIN users u ON u.id=p."userId" LEFT JOIN bill_parts b ON b.id=p."billPartId"
+WHERE p."orderId"=sqlc.arg(order_id)::text::uuid AND p.status='COMPLETED'
+ AND (sqlc.arg(part_id)::text='' OR p."billPartId"=NULLIF(sqlc.arg(part_id)::text,'')::uuid)
+ORDER BY p."paidAt",p.id;
+
+-- name: ReadPaymentRemainder :one
+SELECT coalesce("pendingAfter"::text,'')::text FROM payments WHERE id=sqlc.arg(payment_id)::text::uuid;

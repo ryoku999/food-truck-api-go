@@ -83,6 +83,30 @@ func (q *Queries) InsertCashMovement(ctx context.Context, arg InsertCashMovement
 	return id, err
 }
 
+const insertCashSession = `-- name: InsertCashSession :one
+INSERT INTO cash_register_sessions ("cashRegisterId","openingAmount","openedById",notes)
+VALUES ($1::text::uuid,$2::text::numeric,$3::text::uuid,$4) RETURNING id::text
+`
+
+type InsertCashSessionParams struct {
+	RegisterID   string
+	Amount       string
+	ActorID      string
+	SessionNotes pgtype.Text
+}
+
+func (q *Queries) InsertCashSession(ctx context.Context, arg InsertCashSessionParams) (string, error) {
+	row := q.db.QueryRow(ctx, insertCashSession,
+		arg.RegisterID,
+		arg.Amount,
+		arg.ActorID,
+		arg.SessionNotes,
+	)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const insertOpeningMovement = `-- name: InsertOpeningMovement :execresult
 INSERT INTO cash_movements ("cashSessionId",type,amount,description,"userId") VALUES ($1::text::uuid,'OPENING',$2::text::numeric,'Fondo inicial',$3::text::uuid)
 `
@@ -133,6 +157,33 @@ func (q *Queries) LockCashSessionStatus(ctx context.Context, argID string) (Cash
 	var status CashSessionStatus
 	err := row.Scan(&status)
 	return status, err
+}
+
+const markCashSessionClosed = `-- name: MarkCashSessionClosed :execresult
+UPDATE cash_register_sessions SET status='CLOSED',"expectedAmount"=$1::text::numeric,
+ "actualAmount"=$2::text::numeric,difference=$3::text::numeric,
+ "closedById"=$4::text::uuid,"closedAt"=CURRENT_TIMESTAMP,"updatedAt"=CURRENT_TIMESTAMP,
+ notes=coalesce($5::text,notes) WHERE id=$6::text::uuid
+`
+
+type MarkCashSessionClosedParams struct {
+	Expected     string
+	Actual       string
+	Diff         string
+	ActorID      string
+	SessionNotes pgtype.Text
+	SessionID    string
+}
+
+func (q *Queries) MarkCashSessionClosed(ctx context.Context, arg MarkCashSessionClosedParams) (pgconn.CommandTag, error) {
+	return q.db.Exec(ctx, markCashSessionClosed,
+		arg.Expected,
+		arg.Actual,
+		arg.Diff,
+		arg.ActorID,
+		arg.SessionNotes,
+		arg.SessionID,
+	)
 }
 
 const readCashClosingBalance = `-- name: ReadCashClosingBalance :one

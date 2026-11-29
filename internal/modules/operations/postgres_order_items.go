@@ -47,7 +47,11 @@ func cancelOrderItem(ctx context.Context, q postgres.Querier, id string, actor s
 }
 
 func updateItemQuantity(ctx context.Context, q postgres.Querier, itemID string, quantity int, notes any) (pgconn.CommandTag, error) {
-	return q.Exec(ctx, `UPDATE order_items SET quantity=$2,notes=$3,subtotal=("unitPrice"+"modifiersPrice")*$2,"updatedAt"=CURRENT_TIMESTAMP WHERE id=$1`, itemID, quantity, notes)
+	var itemNotes pgtype.Text
+	if err := itemNotes.Scan(notes); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return db.New(q).UpdateItemQuantity(ctx, db.UpdateItemQuantityParams{ItemID: itemID, ItemQuantity: int32(quantity), ItemNotes: itemNotes})
 }
 
 func readItemModifierIDs(ctx context.Context, q postgres.Querier, id string, selected *json.RawMessage) error {
@@ -166,7 +170,11 @@ func markDraftItemsSent(ctx context.Context, q postgres.Querier, id string, sent
 }
 
 func markOrderSent(ctx context.Context, q postgres.Querier, id string, sent time.Time, notes any) (pgconn.CommandTag, error) {
-	return q.Exec(ctx, `UPDATE orders SET status='SENT',"sentAt"=coalesce("sentAt",$2),notes=coalesce($3,notes),"updatedAt"=CURRENT_TIMESTAMP WHERE id=$1`, id, sent, notes)
+	var orderNotes pgtype.Text
+	if err := orderNotes.Scan(notes); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return db.New(q).MarkOrderSent(ctx, db.MarkOrderSentParams{OrderID: id, SentAt: pgtype.Timestamp{Time: sent, Valid: true}, OrderNotes: orderNotes})
 }
 
 func occupyOrderTables(ctx context.Context, q postgres.Querier, orderID string) ([]string, error) {
@@ -187,7 +195,16 @@ func listCommandPrinters(ctx context.Context, q postgres.Querier, printerIDs *[]
 }
 
 func insertCommandJob(ctx context.Context, q postgres.Querier, documentKey string, printerID string, orderID string, kind string, payload commandPayload, jobID *string) error {
-	return q.QueryRow(ctx, `INSERT INTO print_jobs ("documentKey","printerId","orderId",type,payload) VALUES ($1,$2,$3,$4,$5) RETURNING id::text`, documentKey, printerID, orderID, kind, payload).Scan(jobID)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	id, err := db.New(q).InsertCommandJob(ctx, db.InsertCommandJobParams{DocumentKey: pgtype.Text{String: documentKey, Valid: true}, PrinterID: printerID, OrderID: orderID, Kind: db.PrintJobType(kind), JobPayload: data})
+	if err != nil {
+		return err
+	}
+	*jobID = id
+	return nil
 }
 
 func lockJobsForItem(ctx context.Context, q postgres.Querier, itemID string) ([]db.LockJobsForItemRow, error) {
@@ -209,7 +226,11 @@ func cancelPrintJob(ctx context.Context, q postgres.Querier, id string) (pgconn.
 }
 
 func writeCommandPayload(ctx context.Context, q postgres.Querier, jobID string, payload commandPayload) (pgconn.CommandTag, error) {
-	return q.Exec(ctx, `UPDATE print_jobs SET payload=$2 WHERE id=$1`, jobID, payload)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return db.New(q).WriteCommandPayload(ctx, db.WriteCommandPayloadParams{JobID: jobID, JobPayload: data})
 }
 
 func copyCancelledItemDetails(ctx context.Context, q postgres.Querier, itemID, cancelledID string, count int) error {

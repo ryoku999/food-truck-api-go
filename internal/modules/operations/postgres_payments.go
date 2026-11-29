@@ -63,8 +63,13 @@ func hasDraftOrderItems(ctx context.Context, q postgres.Querier, id string, pend
 	return nil
 }
 
-func readPaymentMethod(ctx context.Context, q postgres.Querier, paymentMethodID any, code *string, active *bool) error {
-	return q.QueryRow(ctx, `SELECT code,active FROM payment_methods WHERE id=$1`, paymentMethodID).Scan(code, active)
+func readPaymentMethod(ctx context.Context, q postgres.Querier, paymentMethodID string, code *string, active *bool) error {
+	row, err := db.New(q).ReadPaymentMethod(ctx, paymentMethodID)
+	if err != nil {
+		return err
+	}
+	*code, *active = string(row.Code), row.Active
+	return nil
 }
 
 func readOrderPaymentBalances(ctx context.Context, q postgres.Querier, orderID string, total *string, paid *string, hasParts *bool) error {
@@ -87,9 +92,26 @@ func readBillPartBalance(ctx context.Context, q postgres.Querier, part string, o
 	return nil
 }
 
-func insertPayment(ctx context.Context, q postgres.Querier, orderID string, methodID any, amount string, received any, change any, reference any, notes any, actorID string, partID string, pending string, sessionID string, paymentID *string) error {
-	return q.QueryRow(ctx, `INSERT INTO payments ("orderId","paymentMethodId",amount,"receivedAmount","changeAmount",reference,notes,"userId","billPartId","pendingAfter","cashSessionId")
-   VALUES ($1,$2,$3::text::numeric,$4::text::numeric,$5::text::numeric,$6,$7,$8,NULLIF($9,'')::uuid,$10::text::numeric,$11) RETURNING id::text`, orderID, methodID, amount, received, change, reference, notes, actorID, partID, pending, sessionID).Scan(paymentID)
+func insertPayment(ctx context.Context, q postgres.Querier, orderID, methodID, amount string, received any, change any, reference any, notes any, actorID string, partID string, pending string, sessionID string, paymentID *string) error {
+	params := db.InsertPaymentParams{OrderID: orderID, MethodID: methodID, Amount: amount, ActorID: actorID, PartID: partID, Pending: pending, SessionID: sessionID}
+	if err := params.Received.Scan(received); err != nil {
+		return err
+	}
+	if err := params.ChangeAmount.Scan(change); err != nil {
+		return err
+	}
+	if err := params.Reference.Scan(reference); err != nil {
+		return err
+	}
+	if err := params.PaymentNotes.Scan(notes); err != nil {
+		return err
+	}
+	id, err := db.New(q).InsertPayment(ctx, params)
+	if err != nil {
+		return err
+	}
+	*paymentID = id
+	return nil
 }
 
 func insertSaleMovement(ctx context.Context, q postgres.Querier, sessionID string, amount string, description string, paymentID string, actorID string) (pgconn.CommandTag, error) {

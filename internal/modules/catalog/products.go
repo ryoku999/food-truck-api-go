@@ -153,11 +153,11 @@ func (a *Service) replaceModifierGroups(ctx context.Context, b shared.Object, ro
 			if err := shared.ValidateFields(g, "modifierGroupId"); err != nil {
 				return nil, err
 			}
-			order := g["sortOrder"]
-			if order == nil {
-				order = json.Number("0")
+			var sortOrder int64
+			if value, ok := g["sortOrder"].(json.Number); ok {
+				sortOrder, _ = value.Int64() // Ya validado por ValidateFields.
 			}
-			if _, err := insertModifierAssignment(ctx, tx, id, g["modifierGroupId"], postgres.Value(order)); err != nil {
+			if _, err := insertModifierAssignment(ctx, tx, id, shared.String(g["modifierGroupId"]), int32(sortOrder)); err != nil {
 				return nil, err
 			}
 		}

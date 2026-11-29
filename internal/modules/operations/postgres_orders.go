@@ -3,6 +3,7 @@ package operations
 import (
 	"context"
 	"errors"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"food-truck-api-go/internal/apperror"
 	"food-truck-api-go/internal/modules/auth"
@@ -126,8 +127,22 @@ func lockOrderNumber(ctx context.Context, q postgres.Querier) (pgconn.CommandTag
 }
 
 func insertOrder(ctx context.Context, q postgres.Querier, kind string, customerName any, customerPhone any, notes any, actorID string, orderID *string) error {
-	return q.QueryRow(ctx, `INSERT INTO orders (number,type,"customerName","customerPhone",notes,"createdById")
-    SELECT coalesce(max(number),0)+1,$1,$2,$3,$4,$5 FROM orders RETURNING id::text`, kind, customerName, customerPhone, notes, actorID).Scan(orderID)
+	var name, phone, orderNotes pgtype.Text
+	if err := name.Scan(customerName); err != nil {
+		return err
+	}
+	if err := phone.Scan(customerPhone); err != nil {
+		return err
+	}
+	if err := orderNotes.Scan(notes); err != nil {
+		return err
+	}
+	id, err := db.New(q).InsertOrder(ctx, db.InsertOrderParams{Kind: db.OrderType(kind), CustomerName: name, CustomerPhone: phone, OrderNotes: orderNotes, ActorID: actorID})
+	if err != nil {
+		return err
+	}
+	*orderID = id
+	return nil
 }
 
 func writeOrder(ctx context.Context, q postgres.Querier, id string, body shared.Object) (string, error) {
@@ -139,7 +154,11 @@ func cancelOrderRecord(ctx context.Context, q postgres.Querier, orderID string, 
 }
 
 func cancelAllOrderItems(ctx context.Context, q postgres.Querier, orderID string, actorID string, reason any) (pgconn.CommandTag, error) {
-	return q.Exec(ctx, `UPDATE order_items SET status='CANCELLED',"cancelledAt"=CURRENT_TIMESTAMP,"cancelledById"=$2,"cancellationReason"=$3,"updatedAt"=CURRENT_TIMESTAMP WHERE "orderId"=$1 AND status<>'CANCELLED'`, orderID, actorID, reason)
+	var cancelReason pgtype.Text
+	if err := cancelReason.Scan(reason); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return db.New(q).CancelAllOrderItems(ctx, db.CancelAllOrderItemsParams{OrderID: orderID, ActorID: actorID, Reason: cancelReason})
 }
 
 func cancelOrderCommandJobs(ctx context.Context, q postgres.Querier, orderID string) ([]db.CancelOrderCommandJobsRow, error) {

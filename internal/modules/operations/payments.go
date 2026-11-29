@@ -63,7 +63,7 @@ func (a *Service) createPayment(ctx context.Context, body shared.Object, routeID
 		}
 		var code string
 		var active bool
-		err = readPaymentMethod(ctx, tx, body["paymentMethodId"], &code, &active)
+		err = readPaymentMethod(ctx, tx, shared.String(body["paymentMethodId"]), &code, &active)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return out, apperror.Missing("Metodo de pago no encontrado")
 		}
@@ -122,7 +122,7 @@ func (a *Service) createPayment(ctx context.Context, body shared.Object, routeID
 			}
 		}
 		var payment string
-		err = insertPayment(ctx, tx, order, body["paymentMethodId"], amount.String(), received, change, body["reference"], body["notes"], actor, part, pending.Sub(amount).String(), session, &payment)
+		err = insertPayment(ctx, tx, order, shared.String(body["paymentMethodId"]), amount.String(), received, change, body["reference"], body["notes"], actor, part, pending.Sub(amount).String(), session, &payment)
 		if err != nil {
 			return out, err
 		}

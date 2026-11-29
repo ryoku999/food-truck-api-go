@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/jackc/pgx/v5/pgtype"
 	"regexp"
 
 	"food-truck-api-go/internal/apperror"
@@ -121,10 +122,17 @@ func claimPendingPrintJob(ctx context.Context, q postgres.Querier, agentID strin
 }
 
 func updatePrintJobResult(ctx context.Context, q postgres.Querier, jobID string, attempt int, agentID string, result string, failure any, savedID *string, printerID *string, orderID **string, kind *string, status *string, ownerID **string) error {
-	return q.QueryRow(ctx, `UPDATE print_jobs j SET status=$4::"PrintJobStatus","printedAt"=CASE WHEN $4::"PrintJobStatus"='PRINTED' THEN CURRENT_TIMESTAMP END,
-   "failedAt"=CASE WHEN $4::"PrintJobStatus"='FAILED' THEN CURRENT_TIMESTAMP END,error=$5 FROM printers p
-   WHERE j.id=$1 AND j.attempts=$2 AND p.id=j."printerId" AND p."printerAgentId"=$3 AND j.status='PROCESSING'
-   RETURNING j.id::text,j."printerId"::text,j."orderId"::text,j.type,j.status,(SELECT "createdById"::text FROM orders WHERE id=j."orderId")`, jobID, attempt, agentID, result, failure).Scan(savedID, printerID, orderID, kind, status, ownerID)
+	var failureText pgtype.Text
+	if err := failureText.Scan(failure); err != nil {
+		return err
+	}
+	row, err := db.New(q).UpdatePrintJobResult(ctx, db.UpdatePrintJobResultParams{JobID: jobID, Attempt: int64(attempt), AgentID: agentID, Result: db.PrintJobStatus(result), Failure: failureText})
+	if err != nil {
+		return err
+	}
+	*savedID, *printerID, *orderID = row.ID, row.PrinterID, postgres.UUIDString(row.OrderId)
+	*kind, *status, *ownerID = string(row.Type), string(row.Status), postgres.UUIDString(row.OwnerID)
+	return nil
 }
 
 func hasRecordedPrintResult(ctx context.Context, q postgres.Querier, id string, attempt int, agent string, status string, same *bool) error {
@@ -169,12 +177,19 @@ func resetRetryPrintJob(ctx context.Context, q postgres.Querier, id string, prin
 }
 
 func readCommandPayload(ctx context.Context, q postgres.Querier, jobID string, payload *commandPayload) error {
-	return q.QueryRow(ctx, `SELECT payload FROM print_jobs WHERE id=$1`, jobID).Scan(payload)
+	data, err := db.New(q).ReadCommandPayload(ctx, jobID)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, payload)
 }
 
 func insertPrintJob(ctx context.Context, q postgres.Querier, jobID string, key string, printerID string, orderID string, kind string, payload any) (any, error) {
-	return postgres.ReadJSON(ctx, q, `INSERT INTO print_jobs AS j (id,"documentKey","printerId","orderId",type,payload)
-  VALUES ($1,NULLIF($2,''),$3,NULLIF($4,'')::uuid,$5,$6) RETURNING to_jsonb(j)`, jobID, key, printerID, orderID, kind, payload)
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return postgres.JSONResult(db.New(q).InsertPrintJob(ctx, db.InsertPrintJobParams{JobID: jobID, DocumentKey: key, PrinterID: printerID, OrderID: orderID, Kind: db.PrintJobType(kind), JobPayload: data}))
 }
 
 func insertJob(ctx context.Context, q postgres.Querier, id, key, printer, order, kind, actor string, payload any) (any, error) {

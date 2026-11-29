@@ -87,3 +87,13 @@ SELECT (to_jsonb(cm)-'userId'||jsonb_build_object('amount',trim_scale(cm.amount)
 -- name: ReadCashClosingBalance :one
 SELECT (s."openingAmount"+coalesce((SELECT sum(CASE WHEN cm.type IN ('EXPENSE','WITHDRAWAL') THEN -cm.amount ELSE cm.amount END)
  FROM cash_movements cm WHERE cm."cashSessionId"=s.id AND cm.type<>'OPENING'),0))::text,r.name FROM cash_register_sessions s JOIN cash_registers r ON r.id=s."cashRegisterId" WHERE s.id=sqlc.arg(arg_id)::text::uuid;
+
+-- name: InsertCashSession :one
+INSERT INTO cash_register_sessions ("cashRegisterId","openingAmount","openedById",notes)
+VALUES (sqlc.arg(register_id)::text::uuid,sqlc.arg(amount)::text::numeric,sqlc.arg(actor_id)::text::uuid,sqlc.narg(session_notes)) RETURNING id::text;
+
+-- name: MarkCashSessionClosed :execresult
+UPDATE cash_register_sessions SET status='CLOSED',"expectedAmount"=sqlc.arg(expected)::text::numeric,
+ "actualAmount"=sqlc.arg(actual)::text::numeric,difference=sqlc.arg(diff)::text::numeric,
+ "closedById"=sqlc.arg(actor_id)::text::uuid,"closedAt"=CURRENT_TIMESTAMP,"updatedAt"=CURRENT_TIMESTAMP,
+ notes=coalesce(sqlc.narg(session_notes)::text,notes) WHERE id=sqlc.arg(session_id)::text::uuid;

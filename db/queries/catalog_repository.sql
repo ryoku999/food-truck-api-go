@@ -108,3 +108,11 @@ SELECT NOT EXISTS(SELECT 1 FROM product_images WHERE "productId"=sqlc.arg(arg_id
 
 -- name: ClearPrimaryProductImage :execresult
 UPDATE product_images SET "isPrimary"=false WHERE "productId"=sqlc.arg(arg_id)::text::uuid;
+
+-- name: EnsureBusinessProfile :execresult
+INSERT INTO businesses (id,name,"currencyCode")
+VALUES (sqlc.arg(business_id)::text::uuid,sqlc.arg(business_name),sqlc.arg(currency_code)) ON CONFLICT (id) DO NOTHING;
+
+-- name: InsertModifierAssignment :execresult
+INSERT INTO product_modifier_groups ("productId","modifierGroupId","sortOrder")
+VALUES (sqlc.arg(product_id)::text::uuid,sqlc.arg(group_id)::text::uuid,sqlc.arg(sort_order));
